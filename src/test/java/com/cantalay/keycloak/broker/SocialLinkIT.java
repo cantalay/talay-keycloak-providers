@@ -49,6 +49,8 @@ class SocialLinkIT {
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final HttpClient HTTP = HttpClient.newHttpClient();
 
+    private static final FakeApple APPLE = FakeApple.start();
+
     @Container
     @SuppressWarnings("resource")
     static final GenericContainer<?> KEYCLOAK = new GenericContainer<>(KEYCLOAK_IMAGE)
@@ -56,6 +58,10 @@ class SocialLinkIT {
             .withEnv("KC_BOOTSTRAP_ADMIN_USERNAME", "admin")
             .withEnv("KC_BOOTSTRAP_ADMIN_PASSWORD", "admin")
             .withCopyFileToContainer(MountableFile.forHostPath(providersJar()), "/opt/keycloak/providers/talay-keycloak-providers.jar")
+            // Apple izin iptali: sahte Apple ucu bu JVM'de; test sağlayıcısı düz OIDC (gerçek Apple sağlayıcısının adresleri sabit)
+            .withAccessToHost(true)
+            .withEnv("KC_SPI_EVENTS_LISTENER__APPLE_TOKEN_REVOKER__URL", "http://host.testcontainers.internal:" + APPLE.port() + "/auth/revoke")
+            .withEnv("KC_SPI_EVENTS_LISTENER__APPLE_TOKEN_REVOKER__BROKER_PROVIDER_ID", "oidc")
             .withExposedPorts(8080)
             .waitingFor(Wait.forHttp("/realms/master/.well-known/openid-configuration").forPort(8080)
                     .withStartupTimeout(Duration.ofMinutes(5)));
@@ -86,6 +92,41 @@ class SocialLinkIT {
         provider("untrusted", "app-broker", false, "openid email profile");
         provider("google-case", "case-broker", true, "openid profile");
         provider("noemail", "noemail-broker", true, "openid profile");
+        // Apple gibi: belirteç saklanır, istemci sırrı .p8 anahtarının kendisi
+        adminPost("/admin/realms/fakegoogle/clients", Map.of("clientId", "apple-broker", "secret", APPLE.p8(),
+                "publicClient", false, "standardFlowEnabled", true, "redirectUris", List.of("*")));
+        provider("apple", "apple-broker", true, "openid email profile", APPLE.p8(), true,
+                Map.of("teamId", "TEAM123456", "keyId", "KEY1234567"));
+    }
+
+    /* ======================= hesap silme: Apple izninin iptali ======================= */
+
+    @Test
+    void deletingAUserRevokesTheAppleGrant() throws Exception {
+        String email = newEmail();
+        createUser("fakegoogle", email, email, true, GOOGLE_PASSWORD);
+        String id = subjectOf(exchange(signIn("apple", email).code()));
+        assertThat(APPLE.requests()).isEmpty();
+
+        send("DELETE", "/admin/realms/app/users/" + id, Map.of());
+
+        Map<String, String> form = query(APPLE.await());
+        assertThat(form.get("client_id")).isEqualTo("apple-broker");
+        assertThat(form.get("token_type_hint")).isEqualTo("refresh_token");
+        String[] token = form.get("token").split("\\.");
+        assertThat(JSON.readTree(Base64.getUrlDecoder().decode(token[1])).get("typ").asText()).isIn("Refresh", "Offline");
+        JsonNode secret = APPLE.verify(form.get("client_secret"));
+        assertThat(secret.get("iss").asText()).isEqualTo("TEAM123456");
+        assertThat(secret.get("sub").asText()).isEqualTo("apple-broker");
+        assertThat(secret.get("aud").asText()).isEqualTo("https://appleid.apple.com");
+        assertThat(usersWithEmail(email)).isEmpty();
+
+        // belirteç saklamayan sağlayıcıda (Google) istek yok
+        String other = newEmail();
+        createUser("fakegoogle", other, other, true, GOOGLE_PASSWORD);
+        send("DELETE", "/admin/realms/app/users/" + subjectOf(exchange(signIn("google", other).code())), Map.of());
+        Thread.sleep(1500);
+        assertThat(APPLE.requests()).isEmpty();
     }
 
     /* ======================= ilk giriş ======================= */
@@ -374,11 +415,17 @@ class SocialLinkIT {
     }
 
     private static void provider(String alias, String clientId, boolean trustEmail, String scope) throws Exception {
+        provider(alias, clientId, trustEmail, scope, "it-broker-secret", false, Map.of());
+    }
+
+    private static void provider(String alias, String clientId, boolean trustEmail, String scope, String secret,
+                                 boolean storeToken, Map<String, String> extra) throws Exception {
         String browserFacing = keycloakUrl() + "/realms/fakegoogle/protocol/openid-connect";
         String insideContainer = "http://localhost:8080/realms/fakegoogle/protocol/openid-connect";
         Map<String, String> config = new LinkedHashMap<>();
         config.put("clientId", clientId);
-        config.put("clientSecret", "it-broker-secret");
+        config.put("clientSecret", secret);
+        config.putAll(extra);
         config.put("clientAuthMethod", "client_secret_post");
         config.put("authorizationUrl", browserFacing + "/auth");
         config.put("tokenUrl", insideContainer + "/token");
@@ -390,7 +437,7 @@ class SocialLinkIT {
         provider.put("providerId", "oidc");
         provider.put("enabled", true);
         provider.put("trustEmail", trustEmail);
-        provider.put("storeToken", false);
+        provider.put("storeToken", storeToken);
         provider.put("hideOnLogin", true);
         provider.put("firstBrokerLoginFlowAlias", "social-first-login");
         provider.put("postBrokerLoginFlowAlias", "social-post-login");
