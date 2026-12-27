@@ -74,6 +74,14 @@ Reddedilen girişte kullanıcı oluşturulmaz, bağ kurulmaz, kullanıcı oturum
 `/social` bu iki nedeni `{error, errorDescription}` gövdesiyle alıp 409 `account_exists_unverified` / `account_exists`
 döner. Olay günlüğünde `federated_identity_account_exists`, ayrıntı `reason`.
 
+## Hesap silinince Apple izninin iptali
+
+`apple-token-revoker` (App Store 5.1.1(v), Apple TN3194): bir kullanıcı silinince, Apple bağında saklanan yenileme belirteciyle
+`https://appleid.apple.com/auth/revoke` çağrılır; uygulama kullanıcının "Apple ile Giriş" listesinden kalkar. Kendiliğinden yüklenir,
+realm ayarı gerekmez. Yalnız Apple sağlayıcısında `storeToken` açıkken iş yapar (talay-identity `social_login.apple.store_token`);
+açılmadan önce girmiş kullanıcının belirteci sonraki girişinde saklanır. İstek silme kesinleşince ayrı iş parçacığında gider, en çok üç
+kez denenir; başarısızlık silmeyi etkilemez, günlüğe "Apple izni iptal edilemedi" düşer.
+
 ## Dağıtım
 
 - **İmaj:** CI, `ghcr.io/cantalay/talay-keycloak-providers:sha-<7>` imajını üretir. Bu küçük bir busybox imajıdır, JAR'ı
