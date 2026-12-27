@@ -60,6 +60,7 @@ sonra Google ile girince Keycloak Google'ı saldırganın parolasını bildiği 
 | Authenticator | Akış | Ne yapar |
 |---|---|---|
 | `idp-auto-link-verified-only` | ilk giriş (`social-first-login`), `idp-create-user-if-unique` ile ALTERNATIVE | Aynı e-postalı hesaba yalnız şu üçü tutarsa bağlar: hesabın e-postası onaylı, sağlayıcının e-postası aynı (büyük/küçük harf duyarsız), sağlayıcı e-postaya kefil (`trustEmail` açık ve belirteçte `email_verified=false` yok). |
+| `idp-auto-link-claim-unverified` | aynı yerde, öncekinin yerine (realm başına seçilir) | Farkı: e-postası onaysız hesabı reddetmez. Parolasını, diğer bağlarını ve oturumlarını siler, e-postasını onaylar, bağlar; hesap ve verisi aynı kalır. |
 | `idp-unverified-account-guard` | giriş sonrası (`social-post-login`, kimlik sağlayıcının `postBrokerLoginFlowAlias`'ı), REQUIRED | Her sosyal girişte (bağ eskiden kurulmuş olsa da) parolası olan ve e-postası onaylanmamış hesaba oturum açtırmaz. Parolasız hesaplar etkilenmez. |
 
 **Ret:** Keycloak sayfası gösterilmez. Tarayıcı istemcinin dönüş adresine OAuth hata yanıtıyla gider (Keycloak'ın

@@ -89,6 +89,8 @@ class SocialLinkIT {
         flow("social-first-login", List.of("idp-create-user-if-unique", "idp-auto-link-verified-only"), "ALTERNATIVE");
         flow("social-post-login", List.of("idp-unverified-account-guard"), "REQUIRED");
         provider("google", "app-broker", true, "openid email profile");
+        flow("social-first-login-claim", List.of("idp-create-user-if-unique", "idp-auto-link-claim-unverified"), "ALTERNATIVE");
+        provider("google-claim", "app-broker", true, "openid email profile", "it-broker-secret", false, Map.of(), "social-first-login-claim");
         provider("untrusted", "app-broker", false, "openid email profile");
         provider("google-case", "case-broker", true, "openid profile");
         provider("noemail", "noemail-broker", true, "openid profile");
@@ -264,6 +266,50 @@ class SocialLinkIT {
 
     /* ======================= giriş sonrası denetim (eski bağlar) ======================= */
 
+    /** Devralma akışı: hesap aynı kalır, adresi önce yazanın bütün giriş yolları kapanır. */
+    @Test
+    void claimFlowHandsTheUnverifiedAccountToTheOwnerOfTheAddress() throws Exception {
+        String email = newEmail();
+        String id = createUser("app", email, email, false, PASSWORD);
+        createUser("fakegoogle", email, email, true, GOOGLE_PASSWORD);
+        link(id, "noemail", "baskasinin-kimligi", "baskasi");
+        String oldRefresh = JSON.readTree(passwordGrant(email, PASSWORD).body()).get("refresh_token").asText();
+        assertThat(refreshGrant(oldRefresh).statusCode()).isEqualTo(200);
+
+        Broker claimed = signIn("google-claim", email);
+        assertThat(claimed.error()).isNull();
+        assertThat(subjectOf(exchange(claimed.code()))).isEqualTo(id);
+        assertThat(usersWithEmail(email)).hasSize(1);
+        assertThat(adminGet("/admin/realms/app/users/" + id).get("emailVerified").asBoolean()).isTrue();
+        List<JsonNode> links = adminGetArray("/admin/realms/app/users/" + id + "/federated-identity");
+        assertThat(links).hasSize(1);
+        assertThat(links.get(0).get("identityProvider").asText()).isEqualTo("google-claim");
+        assertThat(adminGetArray("/admin/realms/app/users/" + id + "/credentials")).isEmpty();
+        assertThat(passwordGrant(email, PASSWORD).statusCode()).isNotEqualTo(200);
+        assertThat(refreshGrant(oldRefresh).statusCode()).as("eski oturum").isEqualTo(400);
+        // sonraki giriş de aynı hesaba
+        assertThat(subjectOf(exchange(signIn("google-claim", email).code()))).isEqualTo(id);
+    }
+
+    @Test
+    void claimFlowKeepsThePasswordOfAVerifiedAccount() throws Exception {
+        String email = newEmail();
+        String id = createUser("app", email, email, true, PASSWORD);
+        createUser("fakegoogle", email, email, true, GOOGLE_PASSWORD);
+        assertThat(subjectOf(exchange(signIn("google-claim", email).code()))).isEqualTo(id);
+        assertThat(passwordGrant(email, PASSWORD).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void claimFlowRefusesWhenTheProviderDoesNotVouchForTheEmail() throws Exception {
+        String email = newEmail();
+        String id = createUser("app", email, email, false, PASSWORD);
+        createUser("fakegoogle", email, email, false, GOOGLE_PASSWORD);
+        assertThat(signIn("google-claim", email).description()).isEqualTo("account_exists");
+        assertThat(adminGet("/admin/realms/app/users/" + id).get("emailVerified").asBoolean()).isFalse();
+        assertThat(passwordGrant(email, PASSWORD).statusCode()).isEqualTo(200);
+    }
+
     @Test
     void existingLinkToAnUnverifiedPasswordAccountDoesNotSignIn() throws Exception {
         String email = newEmail();
@@ -420,6 +466,11 @@ class SocialLinkIT {
 
     private static void provider(String alias, String clientId, boolean trustEmail, String scope, String secret,
                                  boolean storeToken, Map<String, String> extra) throws Exception {
+        provider(alias, clientId, trustEmail, scope, secret, storeToken, extra, "social-first-login");
+    }
+
+    private static void provider(String alias, String clientId, boolean trustEmail, String scope, String secret,
+                                 boolean storeToken, Map<String, String> extra, String firstLoginFlow) throws Exception {
         String browserFacing = keycloakUrl() + "/realms/fakegoogle/protocol/openid-connect";
         String insideContainer = "http://localhost:8080/realms/fakegoogle/protocol/openid-connect";
         Map<String, String> config = new LinkedHashMap<>();
@@ -439,7 +490,7 @@ class SocialLinkIT {
         provider.put("trustEmail", trustEmail);
         provider.put("storeToken", storeToken);
         provider.put("hideOnLogin", true);
-        provider.put("firstBrokerLoginFlowAlias", "social-first-login");
+        provider.put("firstBrokerLoginFlowAlias", firstLoginFlow);
         provider.put("postBrokerLoginFlowAlias", "social-post-login");
         provider.put("config", config);
         adminPost("/admin/realms/app/identity-provider/instances", provider);
@@ -529,6 +580,13 @@ class SocialLinkIT {
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .POST(HttpRequest.BodyPublishers.ofString(formBody(Map.of("grant_type", "password", "client_id", "app-gateway",
                         "username", username, "password", password, "scope", "openid")))).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static HttpResponse<String> refreshGrant(String refreshToken) throws Exception {
+        return HTTP.send(HttpRequest.newBuilder(URI.create(keycloakUrl() + "/realms/app/protocol/openid-connect/token"))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString(formBody(Map.of("grant_type", "refresh_token", "client_id", "app-gateway",
+                        "refresh_token", refreshToken)))).build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private static String subjectOf(JsonNode tokens) throws Exception {

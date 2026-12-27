@@ -14,7 +14,7 @@ import java.util.List;
 public final class VerifiedOnlyAutoLinkAuthenticatorFactory implements AuthenticatorFactory {
 
     public static final String PROVIDER_ID = "idp-auto-link-verified-only";
-    private static final VerifiedOnlyAutoLinkAuthenticator SINGLETON = new VerifiedOnlyAutoLinkAuthenticator();
+    private static final VerifiedOnlyAutoLinkAuthenticator SINGLETON = new VerifiedOnlyAutoLinkAuthenticator(false);
     private static final AuthenticationExecutionModel.Requirement[] REQUIREMENTS = {
             AuthenticationExecutionModel.Requirement.ALTERNATIVE,
             AuthenticationExecutionModel.Requirement.REQUIRED,
