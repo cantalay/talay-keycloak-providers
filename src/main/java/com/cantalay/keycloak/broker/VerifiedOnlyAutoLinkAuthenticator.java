@@ -6,8 +6,11 @@ import org.keycloak.authentication.authenticators.broker.AbstractIdpAuthenticato
 import org.keycloak.authentication.authenticators.broker.util.SerializedBrokeredIdentityContext;
 import org.keycloak.broker.oidc.OIDCIdentityProvider;
 import org.keycloak.broker.provider.BrokeredIdentityContext;
+import org.keycloak.credential.CredentialModel;
+import org.keycloak.models.FederatedIdentityModel;
 import org.keycloak.models.KeycloakSession;
 import org.keycloak.models.RealmModel;
+import org.keycloak.models.SubjectCredentialManager;
 import org.keycloak.models.UserModel;
 import org.keycloak.representations.IDToken;
 import org.keycloak.representations.JsonWebToken;
@@ -31,10 +34,21 @@ import java.util.Map;
  * Tutmazsa bağlamaz, kullanıcı oluşturmaz ve akışı istemcinin dönüş adresine
  * {@code error=access_denied&error_description=account_exists_unverified} (ya da {@code account_exists}) ile bitirir
  * ({@link BrokerRefusal}).
+ * <p>
+ * {@code claimUnverified} ({@code idp-auto-link-claim-unverified}): tek fark, e-postası onaysız hesabı reddetmek yerine
+ * adresin sahibine devreder. Sağlayıcı adresin sahibini kanıtladığı için hesap bağlanır ve e-postası onaylanır; ama adresi ilk
+ * yazan başkası olabileceğinden eski giriş yolları (parola ve diğer kimlik bilgileri, diğer sağlayıcı bağları, açık ve
+ * çevrimdışı oturumlar) silinir. Parola isteyen kullanıcı "parolamı unuttum" ile yenisini alır.
  */
 public final class VerifiedOnlyAutoLinkAuthenticator extends AbstractIdpAuthenticator {
 
     private static final Logger LOG = Logger.getLogger(VerifiedOnlyAutoLinkAuthenticator.class);
+
+    private final boolean claimUnverified;
+
+    VerifiedOnlyAutoLinkAuthenticator(boolean claimUnverified) {
+        this.claimUnverified = claimUnverified;
+    }
 
     @Override
     protected void authenticateImpl(AuthenticationFlowContext context, SerializedBrokeredIdentityContext serializedCtx,
@@ -45,6 +59,12 @@ public final class VerifiedOnlyAutoLinkAuthenticator extends AbstractIdpAuthenti
         String alias = brokerContext.getIdpConfig().getAlias();
 
         String reason = refusal(existing, brokerContext);
+        if (claimUnverified && BrokerRefusal.ACCOUNT_EXISTS_UNVERIFIED.equals(reason)) {
+            handOver(session, realm, existing);
+            LOG.infof("Onaysız hesap adresin sahibine devredildi (realm %s, sağlayıcı %s, kullanıcı %s)", realm.getName(), alias,
+                    existing.getId());
+            reason = null;
+        }
         if (reason != null) {
             LOG.infof("Sosyal giriş bağlanmadı (realm %s, sağlayıcı %s, kullanıcı %s): %s", realm.getName(), alias,
                     existing.getId(), reason);
@@ -55,6 +75,19 @@ public final class VerifiedOnlyAutoLinkAuthenticator extends AbstractIdpAuthenti
         LOG.debugf("Sağlayıcı %s, onaylı e-postalı kullanıcı %s ile bağlanıyor (realm %s)", alias, existing.getId(), realm.getName());
         context.setUser(existing);
         context.success();
+    }
+
+    /** Eski giriş yollarını kapatır, e-postayı onaylar. Kullanıcı kimliği ve verisi aynı kalır. */
+    private static void handOver(KeycloakSession session, RealmModel realm, UserModel user) {
+        SubjectCredentialManager credentials = user.credentialManager();
+        credentials.getStoredCredentialsStream().map(CredentialModel::getId).toList()
+                .forEach(credentials::removeStoredCredentialById);
+        session.users().getFederatedIdentitiesStream(realm, user).map(FederatedIdentityModel::getIdentityProvider).toList()
+                .forEach(provider -> session.users().removeFederatedIdentity(realm, user, provider));
+        session.sessions().removeUserSessions(realm, user);
+        session.sessions().getOfflineUserSessionsStream(realm, user).toList()
+                .forEach(offline -> session.sessions().removeOfflineUserSession(realm, offline));
+        user.setEmailVerified(true);
     }
 
     /** @return ret nedeni; bağlanabilirse {@code null} */
